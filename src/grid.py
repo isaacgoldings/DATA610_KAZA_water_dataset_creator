@@ -2,7 +2,9 @@
 
 If a label raster is configured and exists, the grid IS that raster's grid
 (CRS + affine transform + size), so the labels are never resampled and every
-feature is reprojected onto exactly the labelled pixels. Otherwise the grid is
+feature is aggregated onto exactly the labelled pixels. The grid may be
+geographic (the JRC labels are EPSG:4326 at 0.00025 deg, ~27 m); ``res`` is then
+in degrees, and ``metric_crs`` gives a metre-based CRS for distances. Otherwise the grid is
 built from the AOI bbox at ``resolution`` metres in ``crs`` (``auto`` = UTM zone
 of the AOI centroid), snapped outward to whole pixels.
 
@@ -75,12 +77,6 @@ def grid_from_aoi(cfg: dict) -> dict:
 def grid_from_raster(path: str) -> dict:
     with rasterio.open(path) as src:
         crs = CRS.from_user_input(src.crs)
-        if not crs.is_projected:
-            raise ValueError(
-                f"Label raster {path} is in a geographic CRS ({crs.to_string()}). "
-                "Reproject it to a projected CRS (e.g. the local UTM zone) with "
-                "nearest-neighbour resampling first."
-            )
         t = src.transform
         if t.b != 0 or t.d != 0 or abs(t.a) != abs(t.e):
             raise ValueError(f"Label raster {path} must be north-up with square pixels")
@@ -94,10 +90,11 @@ def grid_from_raster(path: str) -> dict:
 
 
 def target_grid(cfg: dict) -> dict:
-    """The canonical grid: the label raster's if it exists, else from the AOI."""
-    path = cfg["labels"].get("path")
-    if path and os.path.exists(path):
-        return grid_from_raster(path)
+    """The canonical grid: the label raster's, else the label template's, else the AOI's."""
+    for key in ("path", "template"):
+        path = cfg["labels"].get(key)
+        if path and os.path.exists(path):
+            return grid_from_raster(path)
     return grid_from_aoi(cfg)
 
 
@@ -141,5 +138,25 @@ def ee_projection(grid: dict) -> ee.Projection:
     return ee.Projection(grid["crs"], grid["transform"])
 
 
+def is_geographic(grid: dict) -> bool:
+    return CRS.from_user_input(grid["crs"]).is_geographic
+
+
+def metric_crs(grid: dict) -> str:
+    """A metre-based CRS for the grid: itself if projected, else EASE-Grid 2.0
+    global equal-area (EPSG:6933), so spatial blocks have equal area."""
+    return "EPSG:6933" if is_geographic(grid) else grid["crs"]
+
+
+def nominal_res_m(grid: dict) -> float:
+    """Approximate pixel size in metres (at the grid centre for a geographic grid)."""
+    if not is_geographic(grid):
+        return grid["res"]
+    lat = (grid["ymin"] + grid["ymax"]) / 2
+    return grid["res"] * 111_320 * math.sqrt(math.cos(math.radians(lat)))
+
+
 def describe(grid: dict) -> str:
-    return f"{grid['width']} x {grid['height']} px @ {grid['res']} m ({grid['crs']})"
+    unit = "deg" if is_geographic(grid) else "m"
+    approx = f", ~{nominal_res_m(grid):.0f} m" if is_geographic(grid) else ""
+    return f"{grid['width']} x {grid['height']} px @ {grid['res']} {unit}{approx} ({grid['crs']})"

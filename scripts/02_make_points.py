@@ -3,6 +3,7 @@
 
 Output: data/samples/<aoi>_<year>/points.parquet (+ .json provenance)
 Columns: point_id, sample (balanced | proportional), row, col, label,
+         label_reclass (the template's long-term class, if labels.template is set),
          x, y (pixel centre, grid CRS), lon, lat, block_id
 
 Usage:
@@ -24,7 +25,7 @@ def main() -> None:
     label_path = cfg["labels"]["path"]
     if not label_path or not os.path.exists(label_path):
         sys.exit(f"Label raster not found: {label_path}\n"
-                 "Set labels.path, or run scripts/00_make_standin_labels.py for a test stand-in.")
+                 "Set labels.path, or run scripts/00_make_jrc_labels.py to build it.")
 
     grid = target_grid(cfg)
     print(f"Grid (from label raster): {describe(grid)}")

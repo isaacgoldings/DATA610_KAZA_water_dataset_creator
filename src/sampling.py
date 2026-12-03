@@ -7,6 +7,11 @@ Masked pixels (no clear S2 view in a window, no S1 scene, no AlphaEarth tile)
 would make ``sampleRegions`` silently drop the whole point, so the image is
 unmasked to ``NODATA`` first and converted back to NaN locally.
 
+Chunks are spatially compact (points are ordered by ``CELL_DEG`` lon/lat cells
+before chunking): a chunk of points scattered over the whole AOI touches
+hundreds of Sentinel scenes and, with the 10 m -> grid aggregation, exceeds
+Earth Engine's per-request memory.
+
 Each chunk is written to its own parquet file, so an interrupted run resumes
 where it stopped (existing chunk files are skipped).
 """
@@ -24,6 +29,16 @@ import pandas as pd
 from .grid import ee_projection
 
 NODATA = -9999.0
+CELL_DEG = 0.5
+
+
+def spatial_order(points: pd.DataFrame) -> pd.DataFrame:
+    """Points ordered by 0.5 deg cell (row-major, serpentine), then point_id."""
+    cy = np.floor(points["lat"] / CELL_DEG).astype(int)
+    cx = np.floor(points["lon"] / CELL_DEG).astype(int)
+    cx = np.where(cy % 2 == 0, cx, -cx)  # serpentine keeps consecutive cells adjacent
+    key = pd.DataFrame({"cy": cy, "cx": cx, "pid": points["point_id"]}, index=points.index)
+    return points.loc[key.sort_values(["cy", "cx", "pid"]).index]
 
 
 def _points_fc(chunk: pd.DataFrame, crs: str) -> ee.FeatureCollection:
@@ -34,13 +49,32 @@ def _points_fc(chunk: pd.DataFrame, crs: str) -> ee.FeatureCollection:
     return ee.FeatureCollection(feats)
 
 
+def _footprints_fc(chunk: pd.DataFrame, grid: dict) -> ee.FeatureCollection:
+    h = grid["res"] / 2
+    feats = [
+        ee.Feature(ee.Geometry.Rectangle([float(x) - h, float(y) - h, float(x) + h, float(y) + h],
+                                         grid["crs"], False),
+                   {"point_id": int(pid)})
+        for pid, x, y in zip(chunk["point_id"], chunk["x"], chunk["y"])
+    ]
+    return ee.FeatureCollection(feats)
+
+
 def _sample_chunk(image: ee.Image, chunk: pd.DataFrame, grid: dict, bands: list[str],
-                  max_retries: int) -> pd.DataFrame:
-    fc = _points_fc(chunk, grid["crs"])
-    samples = image.unmask(NODATA).sampleRegions(
-        collection=fc, properties=["point_id"],
-        projection=ee_projection(grid), geometries=False,
-    )
+                  max_retries: int, native_scale: float | None = None) -> pd.DataFrame:
+    if native_scale:
+        # Area-weighted mean of the native pixels inside each label pixel's footprint.
+        # Only those few pixels are computed, unlike reduceResolution, which builds
+        # whole tiles and runs out of memory on the monthly stack.
+        samples = image.select(bands).reduceRegions(
+            collection=_footprints_fc(chunk, grid), reducer=ee.Reducer.mean(),
+            scale=native_scale, crs=grid["crs"],
+        ).map(lambda f: f.setGeometry(None))
+    else:
+        samples = image.unmask(NODATA).sampleRegions(
+            collection=_points_fc(chunk, grid["crs"]), properties=["point_id"],
+            projection=ee_projection(grid), geometries=False,
+        )
     last_err = None
     for attempt in range(max_retries):
         try:
@@ -58,7 +92,7 @@ def _sample_chunk(image: ee.Image, chunk: pd.DataFrame, grid: dict, bands: list[
     missing = set(chunk["point_id"]) - set(df.get("point_id", []))
     if missing:
         raise RuntimeError(f"{len(missing)} points missing from EE result (e.g. {sorted(missing)[:5]})")
-    df = df[["point_id"] + bands]
+    df = df.reindex(columns=["point_id"] + bands)  # fully masked footprints have no value
     vals = df[bands].astype("float32")
     df[bands] = vals.where(vals != NODATA, np.nan)
     return df
@@ -66,11 +100,16 @@ def _sample_chunk(image: ee.Image, chunk: pd.DataFrame, grid: dict, bands: list[
 
 def sample_feature_set(image: ee.Image, points: pd.DataFrame, grid: dict, bands: list[str],
                        out_path: str, chunk_size: int, workers: int = 4,
-                       max_retries: int = 5) -> pd.DataFrame:
-    """Sample ``image`` at all ``points``; write ``out_path`` (parquet) and return it."""
+                       max_retries: int = 5, native_scale: float | None = None) -> pd.DataFrame:
+    """Sample ``image`` at all ``points``; write ``out_path`` (parquet) and return it.
+
+    With ``native_scale`` (metres), each value is the mean of the image's pixels
+    at that scale inside the label pixel; otherwise the value at the pixel centre.
+    """
     chunk_dir = out_path.replace(".parquet", "_chunks")
     os.makedirs(chunk_dir, exist_ok=True)
 
+    points = spatial_order(points)
     chunks = [points.iloc[i:i + chunk_size] for i in range(0, len(points), chunk_size)]
     todo = []
     for i, chunk in enumerate(chunks):
@@ -82,7 +121,7 @@ def sample_feature_set(image: ee.Image, points: pd.DataFrame, grid: dict, bands:
     def work(item):
         i, chunk, path = item
         t0 = time.time()
-        df = _sample_chunk(image, chunk, grid, bands, max_retries)
+        df = _sample_chunk(image, chunk, grid, bands, max_retries, native_scale)
         df.to_parquet(path + ".tmp", index=False)
         os.replace(path + ".tmp", path)
         return i, time.time() - t0

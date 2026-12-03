@@ -181,6 +181,6 @@ cython_debug/
 .cursorindexingignore
 # Project data (except the AOI) and macOS cruft
 data/*
-!data/kaza_hydro05_aoi.kml
-!data/kaza_hydro05_aoi.qmd
+!data/KAZA_Hydro_full_aoi.kml
+!data/KAZA_Hydro_full_aoi.qmd
 .DS_Store

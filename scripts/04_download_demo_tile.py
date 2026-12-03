@@ -24,7 +24,7 @@ from src.aoi import aoi_ee_geometry
 from src.config import data_path, load_config, run_tag
 from src.download import download_image
 from src.ee_init import init_ee
-from src.features import FEATURE_SETS, band_names
+from src.features import FEATURE_SETS, band_names, feature_image
 from src.grid import describe, subgrid, target_grid
 from src.provenance import write_provenance
 
@@ -65,7 +65,7 @@ def main() -> None:
         print(f"\n[{name}]")
         bands = band_names(cfg, name)
         out_path = data_path(cfg, "demo", run_tag(cfg), f"{name}.tif")
-        download_image(FEATURE_SETS[name](cfg, region), bands, sub, out_path,
+        download_image(feature_image(name, cfg, region, sub), bands, sub, out_path,
                        max_mb=cfg["demo"]["tile_max_mb"], max_retries=cfg["demo"]["max_retries"])
         write_provenance(out_path, cfg, sub, feature_set=name, bands=bands,
                          demo_bbox=cfg["demo"]["bbox"])

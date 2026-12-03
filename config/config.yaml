@@ -13,26 +13,33 @@ study_year: 2021
 # Area of interest -------------------------------------------------------------
 # Give EITHER a vector file (KML / GeoJSON / shapefile / GeoPackage) OR a WGS84
 # bbox. `name` is used in output filenames.
-# Team AOI: HydroBASINS level-5 basins of the Botswana part of KAZA (~154,000 km2,
-# lon 21.0-27.0, lat -21.5 to -17.6; includes the Okavango Delta and Makgadikgadi).
+# Team AOI: HydroBASINS basins covering the full KAZA region (33 polygons,
+# ~518,000 km2, lon 18.5-29.4, lat -21.5 to -13.0; includes the Okavango Delta,
+# Makgadikgadi, Linyanti-Chobe and the upper Zambezi).
 aoi:
-  name: kaza_hydro05
-  path: data/kaza_hydro05_aoi.kml
+  name: kaza_full
+  path: data/KAZA_Hydro_full_aoi.kml
   bbox: null                      # [min_lon, min_lat, max_lon, max_lat]; used if path is null
 
 # Target grid --------------------------------------------------------------------
 # When a label raster is configured, its CRS + transform ARE the grid (labels are
-# never resampled). Otherwise the grid is built from the AOI at `resolution` in
-# `crs` ("auto" = UTM zone of the AOI centroid).
-resolution: 10
+# never resampled). The JRC labels are EPSG:4326 at 0.00025 deg (~27 m), and the
+# 10 m sensor data are averaged onto those pixels. `resolution` and `crs` are
+# only used if there is no label raster ("auto" = UTM zone of the AOI centroid).
+resolution: 30
 crs: auto
 
 # Labels -------------------------------------------------------------------------
-# Single-band GeoTIFF of class codes on a projected 10 m grid.
-# Until the team's 2022 water maps arrive, run scripts/00_make_standin_labels.py
-# and point `path` at its output. The stand-in is for testing ONLY.
+# Ground truth (team decision 2026-12-03): JRC Global Surface Water YearlyHistory for
+# the study year (0 no water, 1 seasonal = ephemeral, 2 permanent = year-round).
+# scripts/00_make_jrc_labels.py writes it to `path` on the grid of `template`, the
+# team's KAZA_water_reclass.tif (JRC's native 0.00025 deg grid, ~27 m), masked to the
+# template's valid area. The template's own long-term classes (0 never water, 1 ever
+# water, 2 water >= ~95% of 1984-2021) are kept in points.parquet as `label_reclass`.
 labels:
-  path: data/labels/kaza_hydro05_jrc_standin_2021.tif
+  path: data/labels/jrc_yearly_2021.tif
+  template: data/KAZA_water_reclass.tif
+  jrc_year: null                  # null = study_year (JRC YearlyHistory ends in 2021)
   classes: {no_water: 0, ephemeral: 1, year_round: 2}
   nodata: 255
   erode_boundaries_px: 0          # >0 drops sampled pixels within N px of another class
@@ -71,16 +78,16 @@ sampling:
   proportional_points: 10000      # extra sample in natural class proportions
   block_size_km: 5                # spatial blocks for train/test splitting
   seed: 42
-  chunk_size: 250                 # points per Earth Engine request
+  chunk_size: 100                 # points per Earth Engine request (spatially compact)
   workers: 4                      # parallel Earth Engine requests
 
 # Demo tile (wall-to-wall rasters for the prediction map) -------------------------
-# WGS84 bbox; null = skip. 10 x 10 km at 10 m is ~1M px; the monthly stack
-# (168 float32 bands) is then ~0.7 GB.
+# WGS84 bbox; null = skip. 10 x 10 km on the ~27 m grid is ~135k px; the monthly
+# stack (168 float32 bands) is then ~90 MB.
 demo:
-  # Chosen as the 10 km tile in the AOI with the best mix of all three classes in the
-  # stand-in labels (Sua Pan edge, Makgadikgadi). Re-pick once the real labels arrive.
-  bbox: [26.05, -20.389, 26.142, -20.297]
+  # The 10 km tile (fully inside the AOI) with the best mix of all three classes in
+  # the JRC labels: Itezhi-Tezhi reservoir shore on the Kafue, Zambia (~32/32/36%).
+  bbox: [25.874, -15.813, 25.967, -15.72]
   tile_max_mb: 32                 # per-request size cap for Earth Engine downloads
   max_retries: 5
 

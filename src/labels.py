@@ -1,6 +1,6 @@
 """Label raster handling and local stratified point sampling.
 
-The label raster (team's 10 m water map, or the JRC stand-in) stays local. Points
+The label raster (JRC yearly classes, from scripts/00_make_jrc_labels.py) stays local. Points
 are drawn here, on its pixel centres, and only the points go to Earth Engine.
 
 Two samples are drawn:
@@ -9,10 +9,11 @@ Two samples are drawn:
   * ``proportional`` - ``proportional_points`` pixels uniformly over all valid
                        pixels (natural class frequencies, for honest accuracy)
 
-Each point carries a ``block_id`` (``block_size_km`` grid cell in the grid CRS)
+Each point carries a ``block_id`` (``block_size_km`` cell in a metric CRS, see
+``grid.metric_crs``)
 so train/test splits can be made by spatial block.
 
-The KAZA AOI at 10 m is ~2.5 billion pixels, too big to hold in memory, so the
+The KAZA AOI label raster is ~1.5 billion pixels, too big to hold in memory, so the
 raster is read in horizontal strips, twice:
   1. count pixels of each class per strip;
   2. split each class's quota across strips in proportion to those counts
@@ -32,6 +33,7 @@ from rasterio.windows import Window
 from shapely.ops import transform as shp_transform
 
 from .aoi import aoi_shape
+from .grid import metric_crs
 
 STRIP_ROWS = 512
 
@@ -71,6 +73,19 @@ def _interior(strip: np.ndarray, rows: np.ndarray, cols: np.ndarray, cls: int, k
         for dc in range(-k, k + 1):
             ok &= strip[np.clip(rows + dr, 0, h - 1), np.clip(cols + dc, 0, w - 1)] == cls
     return ok
+
+
+def _read_at(path: str, rows: pd.Series, cols: pd.Series) -> np.ndarray:
+    """Raster values at (row, col), reading one strip at a time."""
+    out = np.empty(len(rows), dtype=np.int32)
+    with rasterio.open(path) as src:
+        for row0 in range(0, src.height, STRIP_ROWS):
+            sel = ((rows >= row0) & (rows < row0 + STRIP_ROWS)).to_numpy()
+            if sel.any():
+                n = min(STRIP_ROWS, src.height - row0)
+                strip = src.read(1, window=Window(0, row0, src.width, n))
+                out[sel] = strip[rows[sel] - row0, cols[sel]]
+    return out
 
 
 def make_points(cfg: dict, grid: dict) -> pd.DataFrame:
@@ -132,16 +147,10 @@ def make_points(cfg: dict, grid: dict) -> pd.DataFrame:
         "col": np.concatenate(cols_out).astype(np.int64),
     })
 
-    # Read the label at each point (one small window read per strip is cheap).
-    labels = np.empty(len(pts), dtype=np.int16)
-    with rasterio.open(cfg["labels"]["path"]) as src:
-        for row0 in range(0, src.height, STRIP_ROWS):
-            sel = (pts["row"] >= row0) & (pts["row"] < row0 + STRIP_ROWS)
-            if sel.any():
-                n = min(STRIP_ROWS, src.height - row0)
-                strip = src.read(1, window=Window(0, row0, src.width, n))
-                labels[sel.to_numpy()] = strip[pts.loc[sel, "row"] - row0, pts.loc[sel, "col"]]
-    pts["label"] = labels
+    pts["label"] = _read_at(cfg["labels"]["path"], pts["row"], pts["col"]).astype(np.int16)
+    template = cfg["labels"].get("template")
+    if template:
+        pts["label_reclass"] = _read_at(template, pts["row"], pts["col"]).astype(np.int16)
 
     names = {v: k_ for k_, v in classes.items()}
     for g, (gname, code, n_target) in enumerate(groups):
@@ -158,12 +167,17 @@ def make_points(cfg: dict, grid: dict) -> pd.DataFrame:
     to_ll = Transformer.from_crs(grid["crs"], "EPSG:4326", always_xy=True)
     pts["lon"], pts["lat"] = to_ll.transform(pts["x"].to_numpy(), pts["y"].to_numpy())
 
+    # Blocks are square in metres, even on a geographic (lon/lat) grid.
+    mx, my = Transformer.from_crs("EPSG:4326", metric_crs(grid), always_xy=True).transform(
+        pts["lon"].to_numpy(), pts["lat"].to_numpy())
     bs = s["block_size_km"] * 1000
     pts["block_id"] = (
-        (pts["x"] // bs).astype(np.int64).astype(str) + "_"
-        + (pts["y"] // bs).astype(np.int64).astype(str)
+        (mx // bs).astype(np.int64).astype(str) + "_"
+        + (my // bs).astype(np.int64).astype(str)
     )
     # Shuffle so Earth Engine chunks mix classes and places, then number.
     pts = pts.sample(frac=1, random_state=s["seed"]).reset_index(drop=True)
     pts.insert(0, "point_id", np.arange(len(pts), dtype=np.int64))
-    return pts[["point_id", "sample", "row", "col", "label", "x", "y", "lon", "lat", "block_id"]]
+    cols = ["point_id", "sample", "row", "col", "label", "label_reclass",
+            "x", "y", "lon", "lat", "block_id"]
+    return pts[[c for c in cols if c in pts.columns]]

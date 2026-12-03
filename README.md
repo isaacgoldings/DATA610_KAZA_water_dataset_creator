@@ -2,11 +2,13 @@
 
 Downloads the inputs for classifying **no water / ephemeral water / year-round water**
 in the Kavango–Zambezi Transfrontier Conservation Area, for one configurable AOI and
-study year, on a 10 m grid taken from the label raster.
+study year. Labels are JRC Global Surface Water yearly classes for the study year, on
+JRC's native ~27 m grid (EPSG:4326, 0.00025°).
+The 10 m Sentinel and AlphaEarth pixels are averaged onto each label pixel.
 
 | Set | File | Columns |
 |---|---|---|
-| Points + labels | `points.parquet` | `point_id, sample, row, col, label, x, y, lon, lat, block_id` |
+| Points + labels | `points.parquet` | `point_id, sample, row, col, label, label_reclass, x, y, lon, lat, block_id` |
 | 1. Two-date S2 + S1 (wet + dry window) | `twodate.parquet` | `wet_B2 … wet_B12, wet_VV, wet_VH, wet_s2_count, wet_s1_count, dry_…` → 24 features + 4 counts |
 | 2. Monthly S2 + S1 series (encoder input) | `monthly.parquet` | `m01_B2 … m12_VH`, plus `mXX_s2_count`, `mXX_s1_count` → 144 features + 24 counts |
 | 3. AlphaEarth annual embedding | `alphaearth.parquet` | `A00 … A63` |
@@ -35,13 +37,18 @@ The Earth Engine cloud project is `earth_engine.project` in `config/config.yaml`
 Everything is in `config/config.yaml`:
 
 - `aoi` — `path` to a GeoJSON/shapefile **or** a WGS84 `bbox`, plus a `name` for filenames.
-  The AOI is `data/kaza_hydro05_aoi.kml`: HydroBASINS level-5 basins of the Botswana part
-  of KAZA (~154,000 km², includes the Okavango Delta and Makgadikgadi).
+  The AOI is `data/KAZA_Hydro_full_aoi.kml`: 33 HydroBASINS basins covering the full KAZA
+  region (~518,000 km²; Okavango Delta, Makgadikgadi, Linyanti–Chobe, upper Zambezi, Kafue).
 - `study_year` — 2021.
-- `labels.path` — the team's 10 m 2021 label GeoTIFF (codes 0 no water, 1 ephemeral,
-  2 year-round, 255 nodata). **Its CRS and pixel grid define the grid for everything.**
+- `labels` — ground truth is JRC `YearlyHistory` for the study year (codes 0 no water,
+  1 seasonal = ephemeral, 2 permanent = year-round, 255 nodata), built by
+  `scripts/00_make_jrc_labels.py` into `labels.path`. It uses the grid and valid area of
+  `labels.template`, the team's `data/KAZA_water_reclass.tif`. **That grid is the grid for
+  everything.** The template's own classes are long-term 1984–2021 (0 never water, 2 water
+  in ≥ ~95% of observations, 1 any other ever-wet pixel) and are kept as `label_reclass`.
+  Pixels with no 2021 JRC observation are nodata and never sampled.
 - `seasons` — wet (Nov–Apr) and dry (May–Oct) windows: `center` date ± `window_days/2`.
-  Defaults: 14-day windows centred on 8 March and 15 October. (15 March was avoided because
+  Defaults: 30-day windows centred on 8 March and 15 October. (15 March was avoided because
   2021 has a Sentinel-1 gap around 15–25 March over part of the AOI.)
 - `sampling` — points per class (balanced), proportional points, spatial block size, seed.
 - `demo.bbox` — small area for wall-to-wall rasters (prediction map).
@@ -49,7 +56,7 @@ Everything is in `config/config.yaml`:
 ## Run
 
 ```bash
-python scripts/00_make_standin_labels.py   # ONLY until the real labels arrive (JRC 2021, testing)
+python scripts/00_make_jrc_labels.py       # JRC yearly label raster on the template grid (once)
 python scripts/01_probe_inputs.py          # scene counts + clear-view coverage per window
 python scripts/02_make_points.py           # stratified points from the label raster (local)
 python scripts/03_sample_features.py       # the three input sets at the points (Earth Engine)
@@ -64,7 +71,9 @@ Outputs (under `data/`, gitignored):
 
 ```
 data/
-├── labels/                       # stand-in label raster (until the real one arrives)
+├── KAZA_Hydro_full_aoi.kml        # AOI (tracked in git)
+├── KAZA_water_reclass.tif        # label template: grid + AOI mask (not tracked)
+├── labels/jrc_yearly_2021.tif    # labels from script 00
 ├── samples/<aoi>_<year>/         # points.parquet, twodate/monthly/alphaearth.parquet (+ .json provenance)
 ├── demo/<aoi>_<year>/            # twodate/monthly/alphaearth/labels.tif
 └── qa/<aoi>_<year>/qa_report.md
@@ -83,20 +92,21 @@ X = pd.read_parquet(d + "twodate.parquet")          # or monthly / alphaearth
 df = pts.merge(X, on="point_id")
 train = df[df["sample"] == "balanced"]              # equal class counts
 test_prop = df[df["sample"] == "proportional"]      # natural class frequencies
-# Split train/test by block_id, not by random rows: neighbouring 10 m pixels are
+# Split train/test by block_id, not by random rows: neighbouring pixels are
 # nearly identical, so random splits overstate accuracy.
 ```
 
 `*_s2_count` / `*_s1_count` columns are the number of clear Sentinel-2 views and
-Sentinel-1 scenes in each window; they are data-quality columns, not features. Over the
-test area each window has only 2–4 S1 scenes (one orbit track), and January has no clear
-S2 view for about half the pixels, so expect NaNs in the wet-season months.
+Sentinel-1 scenes in each window (averaged over the label pixel); they are data-quality
+columns, not features. Cloud gaps are left as NaN, never filled: January has no clear S2
+view for roughly 15% of points and February about 10%.
 
-## When the real AOI and labels arrive
+## Changing the AOI or labels
 
 1. Set `aoi.path` (or `bbox`) and `aoi.name`.
-2. Set `labels.path` to the team's GeoTIFF; check `labels.classes` / `nodata` match it.
-3. Run `01` to `05` again. Nothing else changes.
+2. Set `labels.path` to a GeoTIFF; check `labels.classes` / `nodata` match it.
+3. Re-pick `demo.bbox` inside the new AOI.
+4. Run `01` to `05` again. Nothing else changes.
 
 ## Layout
 

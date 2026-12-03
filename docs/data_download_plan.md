@@ -40,6 +40,31 @@ problem needs. Status: **plan only, nothing implemented yet.**
   to avoid a 2021 Sentinel-1 gap. Point sampling reads the label raster in strips because the
   AOI is ~2.5 billion pixels at 10 m.
 - **No layer registry.** The three input sets are three functions in `src/features.py`.
+- **JRC labels at ~27 m (2026-12-03).** The team chose JRC as ground truth:
+  `data/KAZA_water_reclass.tif` (EPSG:4326, 0.00025°, JRC's native grid) over the full KAZA
+  AOI `data/KAZA_Hydro_full_aoi.kml` (~518,000 km²). It reproduces, on 97.8% of 12,000
+  checked pixels, a rule on the long-term GSW1_4 layers: 0 = `max_extent` 0, 2 =
+  `occurrence` ≥ ~95%, 1 = otherwise ever water (the 2021 YearlyHistory stand-in agreed on
+  only 73%). The labels therefore describe 1984–2021 behaviour, not 2021: a pan that
+  flooded once decades ago is "ephemeral". Pairing them with 2021 imagery adds label noise;
+  note it in the report. The grid is now the label raster's own geographic grid (no
+  resampling of labels); spatial blocks are 5 km cells in EPSG:6933. Each feature value is
+  the area-weighted mean of the 10 m pixels inside the label pixel (`reduceRegions` over
+  the pixel footprint; `reduceResolution` ran out of memory on the monthly stack).
+  AlphaEarth means are rescaled to unit length. Chunks are 100 spatially compact points
+  (0.5° cells). Windows are 30 days. January S2 gaps stay NaN (no gap filling). The demo
+  tile is the Itezhi-Tezhi reservoir shore (Kafue, Zambia). Sections below that say 10 m
+  or "team's 2022 maps" are superseded.
+- **Labels switched to JRC 2021 yearly classes (2026-12-03, team decision).** `labels.path`
+  is now JRC `YearlyHistory` 2021 (seasonal = ephemeral, permanent = year-round), built by
+  `scripts/00_make_jrc_labels.py` on the reclass file's grid and valid area; the reclass
+  file is `labels.template` and its classes are kept as `label_reclass`. This removes the
+  label/imagery year mismatch. Of the reclass "ephemeral" points, ~58% are seasonal in
+  2021, ~36% dry all year and ~6% permanent. The current `data/samples/kaza_full_2021`
+  tables were made by relabelling the reclass-based run and topping up 2021 seasonal
+  points (balanced 10k per class + 10k proportional = 40,000 points; the 44k pre-trim
+  tables are in `pre_trim_44k/`). A fresh rerun of 02–03 gives an equivalent, not
+  identical, sample.
 
 ---
 
